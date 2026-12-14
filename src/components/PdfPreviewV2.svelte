@@ -18,6 +18,7 @@
   import { Mutex } from "../utils/mutex";
   import { initRenderStates, completeRenderState, type RenderState } from "../utils/renderStates";
   import { PageSizeCalculator } from "../utils/pageSize";
+  import { fitWideContent, printableWidthPx } from "../fit-page";
  import { px2mm } from "../utils";
 
   let {
@@ -81,7 +82,10 @@
       _docs = modal.mergeDocV2(_docs);
     }
     return _docs.map(({ doc, ...rest }) => {
-      return { ...rest, doc: fixDocV2(doc, doc.title, noteLinkResolver(modal.app)) as HTMLDivElement };
+      const fixed = fixDocV2(doc, doc.title, noteLinkResolver(modal.app)) as HTMLDivElement;
+      // Show the preview the way it will print: wide tables/math/diagrams fitted to the page.
+      fitWideContent(fixed, printableWidthPx(printOptions));
+      return { ...rest, doc: fixed };
     });
   }
 
@@ -90,9 +94,18 @@
       const { data } = await modal.getAllFilesV2();
       renderedFiles = data.map((item) => item.file);
       renderStates = initRenderStates(data);
-      docs = await renderFiles(data, (i) => {
+      const rendered = await renderFiles(data, (i) => {
         renderStates = completeRenderState(renderStates, i);
       });
+      if (destroyed) {
+        // The dialog closed while rendering: don't leave print roots behind in <body>.
+        rendered.forEach((item) => {
+          (item as DocType & { cleanup?: () => void }).cleanup?.();
+          (item.doc as HTMLElement)?.remove?.();
+        });
+        return;
+      }
+      docs = rendered;
     }
 
     calcPageSize();
@@ -134,7 +147,9 @@
     };
   });
 
+  let destroyed = false;
   onDestroy(() => {
+    destroyed = true;
     // 只清理当前组件内部的 .print 元素
     document.querySelectorAll(".print").forEach((el) => el.remove());
   });

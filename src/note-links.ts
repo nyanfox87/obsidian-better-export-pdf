@@ -7,9 +7,37 @@ type NoteScope = {
   exact: Map<string, string>;
   lower: Map<string, string>;
   fuzzy: Map<string, string>;
+  loose: Map<string, string>;
 };
 
+/**
+ * Last-resort heading key: letters and digits only, lower-cased.
+ * TOC generators such as Insta TOC drop Markdown characters (`*`, `_`, `` ` ``, `==`, ...)
+ * from the link target, so `[[#2.1 webcfgmain]]` must still find `## 2.1 webcfg_main`.
+ */
+export function looseHeadingKey(value: string): string {
+  return safeDecode(value)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** Generated tables of contents whose link targets may have lost Markdown characters. */
+const TOC_CONTAINER = ".block-language-insta-toc, .block-language-toc, .block-language-table-of-contents, .table-of-contents";
+
+function inGeneratedToc(el: Element): boolean {
+  return Boolean(el.closest(TOC_CONTAINER));
+}
+
+function rememberFirst(map: Map<string, string>, key: string, flag: string) {
+  if (key && !map.has(key)) {
+    map.set(key, flag);
+  }
+}
+
 // Heading anchors Chromium prints, later rewritten from af:// into PDF destinations.
+const LOOSE_PREFIX = "\u0000loose:";
+
 export function modifyDest(doc: Document | HTMLDivElement) {
   const data = new Map<string, string>();
   doc.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((heading: HTMLElement, i) => {
@@ -39,6 +67,12 @@ export function modifyDest(doc: Document | HTMLDivElement) {
 
     if (heading.id) {
       data.set(heading.id, flag);
+    }
+    for (const key of [heading.dataset.heading ?? "", headingText]) {
+      const loose = looseHeadingKey(key);
+      if (loose && !data.has(LOOSE_PREFIX + loose)) {
+        data.set(LOOSE_PREFIX + loose, flag);
+      }
     }
   });
 
@@ -124,6 +158,7 @@ function indexNote(root: HTMLElement, index: number): NoteScope {
   const exact = new Map<string, string>();
   const lower = new Map<string, string>();
   const fuzzy = new Map<string, string>();
+  const loose = new Map<string, string>();
   const addExact = (key: string, flag: string) => {
     remember(exact, key, flag);
     remember(lower, key.toLowerCase(), flag);
@@ -148,11 +183,13 @@ function indexNote(root: HTMLElement, index: number): NoteScope {
     if (heading.dataset.heading) {
       addExact(heading.dataset.heading, flag);
       addFuzzy(heading.dataset.heading, flag);
+      rememberFirst(loose, looseHeadingKey(heading.dataset.heading), flag);
     }
     const label = headingLabel(heading);
     if (label) {
       addExact(label, flag);
       addFuzzy(label, flag);
+      rememberFirst(loose, looseHeadingKey(label), flag);
     }
     if (heading.id) {
       addExact(heading.id, flag);
@@ -167,10 +204,11 @@ function indexNote(root: HTMLElement, index: number): NoteScope {
     exact,
     lower,
     fuzzy,
+    loose,
   };
 }
 
-function lookupExact(note: NoteScope, anchor: string): string | undefined {
+function lookupExact(note: NoteScope, anchor: string, loose = false): string | undefined {
   for (const key of [anchor.trim(), safeDecode(anchor).trim()]) {
     if (!key) {
       continue;
@@ -180,10 +218,10 @@ function lookupExact(note: NoteScope, anchor: string): string | undefined {
       return found;
     }
   }
-  return undefined;
+  return loose ? note.loose.get(looseHeadingKey(anchor)) : undefined;
 }
 
-function lookupFuzzy(note: NoteScope, anchor: string): string | undefined {
+function lookupFuzzy(note: NoteScope, anchor: string, loose = false): string | undefined {
   const decoded = safeDecode(anchor);
   const variations = [
     anchor,
@@ -201,7 +239,7 @@ function lookupFuzzy(note: NoteScope, anchor: string): string | undefined {
       return found;
     }
   }
-  return undefined;
+  return loose ? note.loose.get(looseHeadingKey(anchor)) : undefined;
 }
 
 function fragmentTargetExists(scope: Document | HTMLElement, href: string): boolean {
@@ -274,7 +312,7 @@ function retargetNoteLinks(doc: Document | HTMLDivElement, notes: NoteScope[], r
       assignHref(el, `an://${target.startFlag}`);
       return;
     }
-    const flag = lookupExact(target, anchor);
+    const flag = lookupExact(target, anchor, inGeneratedToc(el));
     if (flag) {
       assignHref(el, `an://${flag}`);
     }
@@ -294,7 +332,7 @@ function retargetNoteLinks(doc: Document | HTMLDivElement, notes: NoteScope[], r
     if (!note) {
       return;
     }
-    const flag = lookupFuzzy(note, anchor);
+    const flag = lookupFuzzy(note, anchor, inGeneratedToc(el));
     if (flag) {
       assignHref(el, `an://${flag}`);
     }
@@ -317,7 +355,10 @@ function fixAnchorsGlobal(doc: Document | HTMLDivElement, dest: Map<string, stri
         return;
       }
 
-      const flag = dest.get(anchor) || lowerDest.get(anchor?.toLowerCase());
+      const flag =
+        dest.get(anchor) ||
+        lowerDest.get(anchor?.toLowerCase()) ||
+        (inGeneratedToc(el) ? dest.get(LOOSE_PREFIX + looseHeadingKey(anchor)) : undefined);
       if (flag && !anchor.startsWith("^")) {
         el.href = `an://${flag}`;
       }
@@ -349,6 +390,9 @@ function fixAnchorsGlobal(doc: Document | HTMLDivElement, dest: Map<string, stri
     for (const variation of variations) {
       flag = dest.get(variation) || lowerDest.get(variation.toLowerCase());
       if (flag) break;
+    }
+    if (!flag && inGeneratedToc(el)) {
+      flag = dest.get(LOOSE_PREFIX + looseHeadingKey(anchor));
     }
 
     if (flag) {

@@ -200,3 +200,56 @@ test("v1 sections under a parent path do not inherit that parent's headings", ()
 
   assert.equal(hrefOf(link), `an://${headingFlag(headingB)}`);
 });
+
+function tocBlock(...links: HTMLAnchorElement[]): HTMLElement {
+  const block = document.createElement("div");
+  block.className = "block-language-insta-toc";
+  const list = document.createElement("ul");
+  for (const link of links) {
+    const item = document.createElement("li");
+    item.append(link);
+    list.append(item);
+  }
+  block.append(list);
+  return block;
+}
+
+test("insta toc links find headings whose markdown characters were stripped", () => {
+  const underscore = heading("2.1 webcfg_main", "h3");
+  const star = heading("特判端點 1 /cgi-bin/*?width&height", "h4");
+  const emoji = heading("💥漏洞：GOT Overwrite RCE — `get para from uri`", "h5");
+  const toc = tocBlock(
+    internalLink("Report#2.1 webcfgmain"),
+    internalLink("Report#特判端點 1 /cgi-bin/?width&height"),
+    internalLink("#💥漏洞：GOT Overwrite RCE — get para from uri"),
+  );
+  const resolve: LinkpathResolver = (linkpath) => (linkpath === "Report" ? "Report.md" : null);
+  const root = note("Report.md", toc, underscore, star, emoji);
+  document.body.append(root);
+  const box = root as unknown as HTMLDivElement;
+  fixAnchors(box, modifyDest(box), "Report", resolve);
+
+  const [a, b, c] = Array.from(toc.querySelectorAll("a")) as HTMLAnchorElement[];
+  assert.equal(hrefOf(a), `an://${headingFlag(underscore)}`);
+  assert.equal(hrefOf(b), `an://${headingFlag(star)}`);
+  assert.equal(hrefOf(c), `an://${headingFlag(emoji)}`);
+});
+
+test("loose heading matching stays off outside a generated toc", () => {
+  const underscore = heading("2.1 webcfg_main", "h3");
+  const body = internalLink("#2.1 webcfgmain");
+  const root = note("Report.md", body, underscore);
+  retarget(root);
+  assert.equal(hrefOf(body), "");
+});
+
+test("insta toc links also work without per-note roots", () => {
+  const underscore = heading("2.1 webcfg_main", "h3");
+  const toc = tocBlock(internalLink("#2.1 webcfgmain"));
+  const root = document.createElement("div");
+  root.append(toc, underscore);
+  document.body.append(root);
+  const box = root as unknown as HTMLDivElement;
+  fixAnchors(box, modifyDest(box), "Report");
+  assert.equal(hrefOf(toc.querySelector("a") as HTMLAnchorElement), `an://${headingFlag(underscore)}`);
+});

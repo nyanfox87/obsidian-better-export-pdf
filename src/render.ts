@@ -1,4 +1,5 @@
 import { App, Component, type FrontMatterCache, MarkdownRenderer, MarkdownView, Notice, TFile } from "obsidian";
+import { fitWideContent, printableWidthPx } from "./fit-page";
 import { readFile } from "fs/promises";
 import { externalRealPath, safeFileSlug } from "./external-file";
 import type { ExportConfigType } from "./modal";
@@ -999,6 +1000,7 @@ export async function printFilesInHiddenWindow({
     fixDocV2(printEl, files[0].basename, noteLinkResolver(app));
     relay.sync();
     await sleep(200);
+    fitWideContent(printEl, printableWidthPx(options));
 
     await new Promise((resolve) => {
       ipc.once("print-to-pdf", () => resolve(null));
@@ -1023,20 +1025,45 @@ export async function printToPdf(
     filepath: string;
   },
 ) {
+  let restoreOthers = () => {};
   if (printEl instanceof HTMLElement) {
     fixSvgFragmentUrls(printEl);
+    fitWideContent(printEl, printableWidthPx(options));
+    restoreOthers = hideOtherPrintRoots(printEl);
   }
   const ipc = printEl.win.electron.ipcRenderer as electron.IpcRenderer;
 
-  return new Promise((resolve) => {
-    // 1.ipc先设置监听（确保不会错过主进程的回信）
-    ipc.once("print-to-pdf", (event, result) => {
-      resolve(result); // 收到回复时，结束等待
-    });
+  try {
+    return await new Promise((resolve) => {
+      // 1.ipc先设置监听（确保不会错过主进程的回信）
+      ipc.once("print-to-pdf", (event, result) => {
+        resolve(result); // 收到回复时，结束等待
+      });
 
-    // 2. 发送请求
-    ipc.send("print-to-pdf", options);
+      // 2. 发送请求
+      ipc.send("print-to-pdf", options);
+    });
+  } finally {
+    restoreOthers();
+  }
+}
+
+/**
+ * The main window prints every `.print` root in <body>. A root left behind by another export
+ * (e.g. a preview whose dialog was closed mid-render) would end up in this PDF: hide them.
+ */
+function hideOtherPrintRoots(printEl: HTMLElement): () => void {
+  const hidden: HTMLElement[] = [];
+  printEl.ownerDocument.querySelectorAll<HTMLElement>(".print").forEach((el) => {
+    if (el === printEl || el.contains(printEl) || printEl.contains(el)) {
+      return;
+    }
+    if (!el.classList.contains("bep-batch-hidden")) {
+      el.classList.add("bep-batch-hidden");
+      hidden.push(el);
+    }
   });
+  return () => hidden.forEach((el) => el.classList.remove("bep-batch-hidden"));
 }
 
 export function getCssclasses(frontMatter: FrontMatterCache) {

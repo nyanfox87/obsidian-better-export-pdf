@@ -1,4 +1,5 @@
 import { App, MarkdownView, Menu, Plugin, type PluginManifest, TFile, TFolder } from "obsidian";
+import { removeFitStyle } from "./fit-page";
 import i18n, { type Lang } from "./i18n";
 import { ExportConfigModal, type ExportConfigType } from "./modal";
 import ConfigSettingTab from "./setting";
@@ -184,7 +185,9 @@ export default class BetterExportPdfPlugin extends Plugin {
     }
   }
 
-  onunload() {}
+  onunload() {
+    removeFitStyle();
+  }
   async loadSettings() {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
   }
